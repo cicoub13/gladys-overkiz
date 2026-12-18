@@ -376,7 +376,7 @@ test('the account logger is used, and handed to overkiz-client itself', async ()
   await overkiz.start(CONFIG);
 
   assert.equal(clientLogger, logger, 'overkiz-client logs through the account logger');
-  assert.deepEqual(lines, ['info Fetched 1 Overkiz devices']);
+  assert.deepEqual(lines, [], 'the account reports the connection, not the wrapper');
 });
 
 test('the link going up or down is reported once, by the account', async () => {

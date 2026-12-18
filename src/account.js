@@ -328,8 +328,13 @@ export function createAccount({
      */
     async connect() {
       try {
-        mapAllDevices(await overkiz.start(config));
-        logger.info('Connected to the Overkiz API');
+        const devices = await overkiz.start(config);
+        mapAllDevices(devices);
+        // The setup also lists the gateway, remotes and sub-sensors, which
+        // discovery leaves out: say both counts, or the user looks for the rest.
+        logger.info(
+          `Connected to the Overkiz API: ${mappedDevices.size} supported device(s) out of ${devices.length}`,
+        );
         lastError = null;
         linkUp = true;
         // Only a connection that went all the way through resets the backoff,

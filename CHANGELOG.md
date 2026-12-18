@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The integration reconnects again after a malformed response from the
+  Overkiz cloud.** When a reconnection hit the "Parse Error: Missing expected
+  CR after response line" error, the integration gave up and stayed offline
+  until you clicked "Test the connection". It now retries automatically, like
+  for any other cloud outage.
+
+### Changed
+
+- The connection log line now gives the number of supported devices next to
+  the total the Overkiz account lists (the box, remotes and sub-sensors
+  included), which matches what discovery shows.
+
 ### Security
 
 - The Docker image is now based on Alpine 3.25, which fixes the BusyBox and

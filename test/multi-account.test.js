@@ -403,7 +403,18 @@ test('each account gets a logger prefixed with its slot for its Overkiz session'
   const gladys = createTestGladys({ config: makeMultiConfig({ 1: SOMFY, 2: COZYTOUCH }) });
   const pool = makeFakeOverkizPool({
     1: { devices: [makeCover('io://1111-1111-1111/1')] },
-    2: { devices: [makeSwitch('io://2222-2222-2222/2')] },
+    2: {
+      devices: [
+        makeSwitch('io://2222-2222-2222/2'),
+        // The gateway itself: listed by the setup, left out of discovery.
+        makeOverkizDevice({
+          deviceURL: 'internal://2222-2222-2222/pod/0',
+          label: 'Box',
+          uiClass: 'Pod',
+          controllableName: 'internal:PodV2Component',
+        }),
+      ],
+    },
   });
   const lines = [];
   const handlers = createHandlers({
@@ -421,6 +432,10 @@ test('each account gets a logger prefixed with its slot for its Overkiz session'
   assert.deepEqual(
     created.map((entry) => entry.slot),
     [1, 2],
+  );
+  assert.ok(
+    lines.includes('[account 2] Connected to the Overkiz API: 1 supported device(s) out of 2'),
+    `the connection says how many devices discovery keeps, got ${JSON.stringify(lines)}`,
   );
   created[1].accountLogger.info('Fetched 7 Overkiz devices');
   assert.ok(
