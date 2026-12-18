@@ -149,9 +149,7 @@ export class Overkiz {
     }
 
     this.ready = true;
-    const devices = this.syncDevices();
-    this.logger.info(`Fetched ${devices.length} Overkiz devices`);
-    return devices;
+    return this.syncDevices();
   }
 
   /**

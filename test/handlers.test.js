@@ -506,6 +506,26 @@ test('a dropped link is reconnected, not just reported', async () => {
   assert.equal(overkiz.connected, true);
 });
 
+test('a reconnection that hits a malformed response keeps retrying', async () => {
+  // The sequence a user reported: the link dropped, and the reconnection met
+  // an HTTP response the Overkiz cloud had sent malformed. No retry was armed
+  // after it, and the account stayed offline for two days.
+  const { overkiz, handlers, timer } = setup();
+  await handlers.gladysConnected();
+
+  overkiz.connected = false;
+  overkiz.startError = 'Parse Error: Missing expected CR after response line';
+  overkiz.onConnectionChange(false);
+  await timer.runAll();
+  assert.equal(overkiz.calls.start.length, 2);
+  assert.equal(timer.pending.length, 1, 'another attempt was armed');
+
+  overkiz.startError = null;
+  await timer.runAll();
+  assert.equal(overkiz.calls.start.length, 3);
+  assert.equal(overkiz.connected, true);
+});
+
 test('a link that comes back on its own cancels the pending reconnection', async () => {
   const { overkiz, handlers, timer } = setup();
   await handlers.gladysConnected();

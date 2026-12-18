@@ -39,8 +39,10 @@ function classify(text) {
   if (/\b401\b|\b403\b|authentication_error|bad credentials|invalid credentials/.test(lowered)) {
     return 'credentials';
   }
+  // "Parse Error": Node's HTTP parser rejected a malformed response from the
+  // cloud. overkiz-client keeps only the message, not the HPE_* code.
   if (
-    /enotfound|etimedout|econnrefused|econnreset|eai_again|socket hang up|network|timeout|\b5\d\d\b/.test(
+    /enotfound|etimedout|econnrefused|econnreset|eai_again|socket hang up|parse error|hpe_|network|timeout|\b5\d\d\b/.test(
       lowered,
     )
   ) {

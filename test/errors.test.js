@@ -37,6 +37,15 @@ test('network failures are transient and worth retrying', () => {
   }
 });
 
+test('a malformed HTTP response from the cloud is transient', () => {
+  // overkiz-client rethrows only the message of Node's HTTP parser error, so
+  // its code (HPE_CR_EXPECTED) is lost. Not retrying it left an account offline
+  // for days, until the user tested the connection by hand.
+  const described = describeOverkizError('Parse Error: Missing expected CR after response line');
+  assert.equal(described.kind, 'unreachable');
+  assert.equal(described.transient, true);
+});
+
 test('an unrecognized failure keeps the raw text so it can be reported', () => {
   const described = describeOverkizError('Error 418 I am a teapot');
   assert.equal(described.kind, 'unknown');
