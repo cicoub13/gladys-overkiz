@@ -114,6 +114,14 @@ export function createPublisher({ gladys, logger, scheduleTimer, now, sleep, res
     },
 
     /**
+     * Gladys saved this value on its own: the next diff has to compare with
+     * what it shows, not with what was last sent from here.
+     */
+    remember(featureExternalId, value) {
+      lastValues.set(featureExternalId, value);
+    },
+
+    /**
      * Forget what is known to have been published for these features, so the
      * next diff republishes them.
      */

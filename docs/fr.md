@@ -16,6 +16,8 @@ Contrôlez vos appareils Overkiz depuis Gladys Assistant : les box Somfy TaHoma,
 
 Les états sont rafraîchis en quasi temps réel via l'API d'événements Overkiz : un volet actionné depuis une télécommande physique est reflété dans Gladys en quelques secondes.
 
+L'état d'un volet suit sa position réelle : ouvert à 100 %, fermé à 0 %, arrêté entre les deux. Il est mis à jour une fois le volet immobile. Les portes de garage et portails qui ne remontent pas de position affichent ouvert ou fermé. Les moteurs à sens unique (RTS, et ceux en io qui n'indiquent jamais leur position) ne renvoient aucune information : Gladys affiche le dernier ordre qu'il a envoyé, quoi qu'il ait été fait à la télécommande.
+
 ### Ce qui n'est pas encore supporté
 
 - **Chauffage** : radiateurs, planchers chauffants et pompes à chaleur (`HeatingSystem`) ne sont pas encore convertis en appareils Gladys. Les box **Atlantic Cozytouch**, **Thermor**, **Sauter** et **Hitachi Hi Kumo** se connectent bien et leurs chauffe-eau sont supportés, mais leurs appareils de chauffage n'apparaîtront pas encore dans la découverte. Les climatiseurs Hitachi font exception.

@@ -225,7 +225,8 @@ export class Overkiz {
    * a mode change needs its reset command to land first.
    *
    * `onFailure` is called if the execution, once accepted, ends up failing or
-   * timing out: the cloud then reports no state change at all.
+   * timing out: the cloud then reports no state change at all. It is given the
+   * final state and, when the cloud says why, its failure type.
    */
   async execute(deviceUrl, command, label = 'Gladys command', { onFailure } = {}) {
     if (!this.client) {
@@ -238,9 +239,9 @@ export class Overkiz {
     );
     const execution = new Execution(label, action);
     if (onFailure) {
-      execution.on('update', (state) => {
+      execution.on('update', (state, event) => {
         if (state === ExecutionState.FAILED || state === ExecutionState.TIMED_OUT) {
-          onFailure(state);
+          onFailure(state, event?.failureType);
         }
       });
     }

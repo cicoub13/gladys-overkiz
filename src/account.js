@@ -188,6 +188,20 @@ export function createAccount({
     }
   }
 
+  /**
+   * A command Gladys already shows as done has failed: publish what the cover
+   * really is. No state event will, since nothing changed on the Overkiz side.
+   */
+  function publishActualState(entry, overkizDevice) {
+    const value = entry.derive(overkizDevice);
+    const featureId = entry.gladysFeature.external_id;
+    if (value !== null && publisher.lastValue(featureId) !== value) {
+      publisher
+        .publish([{ device_feature_external_id: featureId, state: value }])
+        .catch((err) => logger.error(`Failed to publish the state of ${featureId}`, err));
+    }
+  }
+
   async function sendCommand(deviceUrl, device, feature, entry, value) {
     const overkizDevice = overkiz.getDevice(deviceUrl);
     const current = overkizDevice && withPendingStates(deviceUrl, overkizDevice);
@@ -199,7 +213,16 @@ export function createAccount({
     const previousStates = expectedStates.map(({ name }) => ({ name, value: current.get(name) }));
     const records = expectedStates.map(({ value: expected }) => ({ value: expected }));
     await overkiz.execute(deviceUrl, command, `Gladys - ${device.name ?? deviceUrl}`, {
-      onFailure: () => forgetFailedCommand(deviceUrl, overkizDevice, records, previousStates),
+      onFailure: (state, failureType) => {
+        forgetFailedCommand(deviceUrl, overkizDevice, records, previousStates);
+        // Not on a timeout, which says nothing about the cover, nor on a
+        // cancelled command: another one, from Gladys or a remote, took over
+        // and the cover is about to report where it ends up.
+        const refused = state === 'FAILED' && failureType !== 'CMDCANCELLED';
+        if (refused && entry.derive && !entry.gladysFeature.has_feedback) {
+          publishActualState(entry, overkizDevice);
+        }
+      },
     });
 
     // A command that rewrites the whole appliance (Hitachi `globalControl`)
@@ -452,6 +475,13 @@ export function createAccount({
         if (commandQueues.get(deviceUrl) === settled) {
           commandQueues.delete(deviceUrl);
         }
+      }
+
+      // Without feedback, Gladys saves the value of the command itself: sending
+      // it too would start the scenes triggered by this feature twice.
+      if (!entry.gladysFeature.has_feedback) {
+        publisher.remember(feature.external_id, Number(value));
+        return;
       }
 
       // Optimistic echo: the event poller only confirms the move up to a polling
