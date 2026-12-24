@@ -6,6 +6,7 @@ import {
   stateToGladysValue,
   buildCommand,
   buildDiscoveredDevice,
+  COVER_STATE,
   WATER_HEATER_MODE,
   AC_MODE,
   AC_FAN_SPEED,
@@ -546,13 +547,128 @@ test('feature names are readable and do not repeat the device label', () => {
   }
 });
 
-test('the write-only shutter state declares no feedback', () => {
-  const device = makeDevice({ uiClass: 'RollerShutter', commands: ['open', 'close', 'stop'] });
-  const ids = fakeGladys.externalIds('overkiz', 'x');
-  const state = mapDeviceFeatures(device, ids).find((e) => e.key === 'state');
+// --- Cover state ---------------------------------------------------------------
 
-  assert.equal(state.stateName, null);
-  assert.equal(state.gladysFeature.has_feedback, false, 'nothing will ever echo back');
+/** The `state` entry of a cover, and what it reads from the given states. */
+function coverState({ states, ...device }) {
+  const cover = makeDevice({ commands: ['open', 'close', 'stop'], ...device, states });
+  const ids = fakeGladys.externalIds('overkiz', 'x');
+  const entry = mapDeviceFeatures(cover, ids).find((e) => e.key === 'state');
+  return { entry, read: (values = states) => entry.derive(makeDevice({ states: values })) };
+}
+
+test('the cover state constants match the Gladys taxonomy', () => {
+  assert.deepEqual(COVER_STATE, { CLOSE: -1, STOP: 0, OPEN: 1 });
+});
+
+test('the state of a shutter is read from its closure', () => {
+  const { entry, read } = coverState({
+    uiClass: 'RollerShutter',
+    states: { 'core:ClosureState': 100, 'core:OpenClosedState': 'closed' },
+  });
+  assert.deepEqual(entry.watchedStates, ['core:ClosureState', 'core:MovingState']);
+
+  assert.equal(read({ 'core:ClosureState': 100 }), COVER_STATE.CLOSE);
+  assert.equal(read({ 'core:ClosureState': 0 }), COVER_STATE.OPEN);
+  assert.equal(read({ 'core:ClosureState': 1 }), COVER_STATE.STOP);
+  assert.equal(read({ 'core:ClosureState': 99 }), COVER_STATE.STOP);
+  assert.equal(
+    read({ 'core:ClosureState': 40, 'core:OpenClosedState': 'open' }),
+    COVER_STATE.STOP,
+    'the state agrees with the position shown next to it',
+  );
+});
+
+test('the state of an awning is read from its deployment, not inverted', () => {
+  const { entry, read } = coverState({
+    uiClass: 'Awning',
+    commands: ['deploy', 'undeploy', 'setDeployment'],
+    states: { 'core:DeploymentState': 0 },
+  });
+  assert.deepEqual(entry.watchedStates, ['core:DeploymentState', 'core:MovingState']);
+  assert.equal(read({ 'core:DeploymentState': 0 }), COVER_STATE.CLOSE);
+  assert.equal(read({ 'core:DeploymentState': 100 }), COVER_STATE.OPEN);
+});
+
+test('the state of a garage door without a position is read from its open/closed state', () => {
+  const { entry, read } = coverState({
+    uiClass: 'GarageDoor',
+    controllableName: 'io:DynamicGarageDoor',
+    states: { 'core:OpenClosedState': 'closed' },
+  });
+  assert.deepEqual(entry.watchedStates, ['core:OpenClosedState', 'core:MovingState']);
+  assert.equal(read({ 'core:OpenClosedState': 'closed' }), COVER_STATE.CLOSE);
+  assert.equal(read({ 'core:OpenClosedState': 'open' }), COVER_STATE.OPEN);
+  for (const value of ['unknown', 'constructor', '', null, 3]) {
+    assert.equal(read({ 'core:OpenClosedState': value }), null, String(value));
+  }
+});
+
+test('the pedestrian position of a gate does not tell its state', () => {
+  const { entry, read } = coverState({
+    uiClass: 'Gate',
+    states: { 'core:PedestrianPositionState': 80, 'core:OpenClosedPedestrianState': 'closed' },
+  });
+  assert.deepEqual(entry.watchedStates, ['core:OpenClosedPedestrianState', 'core:MovingState']);
+  assert.equal(read(), COVER_STATE.CLOSE);
+  assert.equal(read({ 'core:OpenClosedPedestrianState': 'pedestrian' }), COVER_STATE.STOP);
+
+  const alone = coverState({ uiClass: 'Gate', states: { 'core:PedestrianPositionState': 80 } });
+  assert.equal(alone.entry.derive, undefined);
+});
+
+// As one-way io motors ("Uno") and blinds resting on their "My" position report
+// themselves: `open`, although their last target was fully closed.
+test('a preset instead of a position tells nothing, whatever the open/closed state says', () => {
+  const { read } = coverState({
+    uiClass: 'RollerShutter',
+    controllableName: 'io:RollerShutterUnoIOComponent',
+    states: { 'core:ClosureState': 124, 'core:OpenClosedState': 'open' },
+  });
+  for (const preset of [108, 124, '124']) {
+    assert.equal(read({ 'core:ClosureState': preset, 'core:OpenClosedState': 'open' }), null);
+  }
+});
+
+test('a moving cover has no state until it stops', () => {
+  const { read } = coverState({
+    uiClass: 'RollerShutter',
+    states: { 'core:ClosureState': 100, 'core:MovingState': false },
+  });
+  // The events of the cloud carry every value as a string.
+  for (const moving of [true, 'true']) {
+    assert.equal(read({ 'core:ClosureState': 100, 'core:MovingState': moving }), null);
+    assert.equal(read({ 'core:ClosureState': 40, 'core:MovingState': moving }), null);
+  }
+  for (const moving of [false, 'false']) {
+    assert.equal(
+      read({ 'core:ClosureState': '100', 'core:MovingState': moving }),
+      COVER_STATE.CLOSE,
+    );
+  }
+});
+
+test('a cover that reports nothing keeps a write-only state', () => {
+  const silent = coverState({ uiClass: 'RollerShutter', states: {} });
+  // RTS is one-way: what the cloud holds is not a report from the motor.
+  const rts = coverState({
+    uiClass: 'GarageDoor',
+    controllableName: 'rts:GarageDoor4TRTSComponent',
+    commands: ['cycle'],
+    states: { 'core:ClosureState': 100, 'core:OpenClosedState': 'closed' },
+  });
+  for (const { entry } of [silent, rts]) {
+    assert.equal(entry.derive, undefined);
+    assert.equal(entry.watchedStates, undefined);
+    assert.equal(entry.stateName, null);
+  }
+});
+
+test('the cover state lets Gladys save the commands, feedback or not', () => {
+  for (const states of [{}, { 'core:ClosureState': 0 }]) {
+    const { entry } = coverState({ uiClass: 'RollerShutter', states });
+    assert.equal(entry.gladysFeature.has_feedback, false);
+  }
 });
 
 test('buildDiscoveredDevice returns null for unsupported devices', () => {

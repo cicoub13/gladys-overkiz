@@ -221,23 +221,173 @@ test('a command echoes the new value back immediately', async () => {
   assert.deepEqual(gladys.fake.states, [{ device_feature_external_id: featureId, state: 70 }]);
 });
 
-test('a write-only command publishes no optimistic state', async () => {
-  const shutter = makeOverkizDevice({
+// --- Cover state -------------------------------------------------------------
+
+const COVER_ID = 'ext:overkiz:overkiz:io-1234-5678-9012-12345678';
+
+/** A connected cover, with what Gladys received so far already forgotten. */
+async function setupCover(overrides = {}) {
+  const cover = makeOverkizDevice({
     uiClass: 'RollerShutter',
-    commands: ['open', 'close', 'stop'],
-    states: { 'core:ClosureState': 100 },
+    commands: ['open', 'close', 'stop', 'setClosure'],
+    states: { 'core:ClosureState': 100, 'core:OpenClosedState': 'closed' },
+    ...overrides,
   });
-  const { gladys, handlers } = setup({ devices: [shutter] });
-  await handlers.gladysConnected();
+  const context = setup({ devices: [cover] });
+  await context.handlers.gladysConnected();
+  const initial = [...context.gladys.fake.states];
+  forgetReceived(context.gladys);
+  return {
+    ...context,
+    cover,
+    initial,
+    command: (value) =>
+      context.handlers.setValue(
+        { external_id: COVER_ID, name: 'Shutter' },
+        { external_id: `${COVER_ID}:state` },
+        value,
+      ),
+    /** `overkiz-client` writes the values into the device before it emits. */
+    report: async (states) => {
+      const list = Object.entries(states).map(([name, value]) => ({ name, value }));
+      cover.updateStates(list);
+      await context.overkiz.onStates(cover, list);
+    },
+  };
+}
+
+const coverValue = (key, state) => ({ device_feature_external_id: `${COVER_ID}:${key}`, state });
+
+test('a cover opened from Gladys then closed from a remote shows as closed', async () => {
+  const { gladys, initial, command, report } = await setupCover();
+  assert.deepEqual(initial, [coverValue('position', 0), coverValue('state', -1)]);
+
+  await command(1);
+  await report({ 'core:ClosureState': 0, 'core:OpenClosedState': 'open' });
+  // The state is not sent: Gladys saved the command itself, and a second
+  // record would start the scenes triggered by it twice.
+  assert.deepEqual(gladys.fake.states, [coverValue('position', 100)]);
+
   forgetReceived(gladys);
+  await report({ 'core:ClosureState': 100, 'core:OpenClosedState': 'closed' });
+  assert.deepEqual(gladys.fake.states, [coverValue('position', 0), coverValue('state', -1)]);
+});
 
-  await handlers.setValue(
-    { external_id: 'ext:overkiz:overkiz:io-1234-5678-9012-12345678', name: 'Shutter' },
-    { external_id: 'ext:overkiz:overkiz:io-1234-5678-9012-12345678:state' },
-    1,
-  );
+test('a cover stopped half-way shows as stopped, once', async () => {
+  const { gladys, report } = await setupCover();
 
-  assert.equal(stateBatches(gladys).length, 0, 'the state feature has no Overkiz counterpart');
+  await report({ 'core:ClosureState': 60, 'core:OpenClosedState': 'open' });
+  await report({ 'core:ClosureState': 50 });
+
+  assert.deepEqual(gladys.fake.states, [
+    coverValue('position', 40),
+    coverValue('state', 0),
+    coverValue('position', 50),
+  ]);
+});
+
+test('a garage door without a position reports open and closed', async () => {
+  const { gladys, initial, report } = await setupCover({
+    uiClass: 'GarageDoor',
+    controllableName: 'io:DynamicGarageDoor',
+    commands: ['open', 'close', 'stop'],
+    states: { 'core:OpenClosedState': 'closed' },
+  });
+  assert.deepEqual(initial, [coverValue('state', -1)]);
+
+  await report({ 'core:OpenClosedState': 'open' });
+  assert.deepEqual(gladys.fake.states, [coverValue('state', 1)]);
+});
+
+test('a cover says nothing of its state while it moves', async () => {
+  const { gladys, command, report } = await setupCover({
+    states: { 'core:ClosureState': 100, 'core:MovingState': false },
+  });
+
+  // Opened from Gladys: neither "closed" nor "stopped" on the way up.
+  await command(1);
+  await report({ 'core:MovingState': 'true' });
+  await report({ 'core:ClosureState': '60' });
+  await report({ 'core:ClosureState': '0', 'core:MovingState': 'false' });
+  assert.deepEqual(gladys.fake.states, [coverValue('position', 40), coverValue('position', 100)]);
+
+  // Closed back from a remote before it moved for good: only the end of the
+  // move tells it, the position being the same as before.
+  await report({ 'core:ClosureState': '100' });
+  await command(1);
+  forgetReceived(gladys);
+  await report({ 'core:MovingState': 'true' });
+  await report({ 'core:MovingState': 'false' });
+  assert.deepEqual(gladys.fake.states, [coverValue('state', -1)]);
+});
+
+test('a cover command that fails puts the actual state back', async () => {
+  const { gladys, overkiz, command } = await setupCover();
+
+  await command(1);
+  assert.equal(stateBatches(gladys).length, 0, 'Gladys saves the command itself');
+
+  // Nothing moved, so no state event will ever correct it.
+  overkiz.calls.execute[0].onFailure('FAILED');
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  assert.deepEqual(gladys.fake.states, [coverValue('state', -1)]);
+});
+
+test('a cover command replaced by another one does not bring the old state back', async () => {
+  const { gladys, overkiz, command, report } = await setupCover();
+
+  await command(1);
+  await command(0);
+  // Overkiz reports the first one as failed, with the cover still known as
+  // closed: publishing that would start the scenes waiting for it to close.
+  overkiz.calls.execute[0].onFailure('FAILED', 'CMDCANCELLED');
+  await report({ 'core:ClosureState': 60, 'core:OpenClosedState': 'open' });
+
+  assert.deepEqual(gladys.fake.states, [coverValue('position', 40)]);
+});
+
+test('a cover command without news from the cloud keeps the command', async () => {
+  const { gladys, overkiz, command } = await setupCover();
+
+  await command(1);
+  overkiz.calls.execute[0].onFailure('TIMED_OUT');
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  assert.equal(stateBatches(gladys).length, 0);
+});
+
+test('a cover command the cloud refuses leaves the state alone', async (t) => {
+  const { gladys, overkiz, command, report } = await setupCover();
+  t.mock.method(overkiz, 'execute', async () => {
+    throw new Error('refused');
+  });
+
+  await assert.rejects(() => command(1), /refused/);
+  await report({ 'core:ClosureState': 100 });
+  assert.equal(stateBatches(gladys).length, 0, 'still known as closed');
+});
+
+test('a one-way io cover keeps the last command after a reconnection', async () => {
+  const { gladys, handlers, command } = await setupCover({
+    controllableName: 'io:RollerShutterUnoIOComponent',
+    states: { 'core:ClosureState': 124, 'core:OpenClosedState': 'open' },
+  });
+
+  await command(-1);
+  await handlers.scan();
+  assert.equal(stateBatches(gladys).length, 0, 'closed from Gladys, and still shown as such');
+});
+
+test('a cover that reports nothing keeps the last command', async () => {
+  const { gladys, overkiz, initial, command } = await setupCover({ states: {} });
+  assert.deepEqual(initial, []);
+
+  await command(1);
+  overkiz.calls.execute[0].onFailure('FAILED');
+  assert.equal(stateBatches(gladys).length, 0);
 });
 
 test('the "My" button of a TaHoma Switch shutter is accepted by Gladys and sends goToAlias', async () => {
@@ -665,6 +815,7 @@ test('a cover pushes its battery states like any other', async () => {
   const deviceId = 'ext:overkiz:overkiz:io-1234-5678-9012-12345678';
   assert.deepEqual(gladys.fake.states, [
     { device_feature_external_id: `${deviceId}:position`, state: 70 },
+    { device_feature_external_id: `${deviceId}:state`, state: 0 },
     { device_feature_external_id: `${deviceId}:battery`, state: 90 },
     { device_feature_external_id: `${deviceId}:battery_low`, state: 0 },
   ]);
@@ -695,6 +846,7 @@ test('a solar Velux cover pushes its discrete battery level', async () => {
   const deviceId = 'ext:overkiz:overkiz:io-1234-5678-9012-12345678';
   assert.deepEqual(gladys.fake.states, [
     { device_feature_external_id: `${deviceId}:position`, state: 0 },
+    { device_feature_external_id: `${deviceId}:state`, state: -1 },
     { device_feature_external_id: `${deviceId}:battery_low`, state: 0 },
   ]);
 
