@@ -27,6 +27,14 @@ export const WATER_HEATER_MODE = {
   PROGRAM: 6,
 };
 
+// Gladys COVER_STATE, which the SDK does not mirror either: the open / stop /
+// close buttons, and what a cover displays between two commands.
+export const COVER_STATE = {
+  CLOSE: -1,
+  STOP: 0,
+  OPEN: 1,
+};
+
 // Gladys AC_MODE, AC_FAN_SPEED and AC_SWING_HORIZONTAL / AC_SWING_VERTICAL:
 // the value enumerations of the air-conditioning category, which the SDK does
 // not mirror either. The two swing enumerations share their first two values,
@@ -60,6 +68,11 @@ export const STATES = {
   CLOSURE: 'core:ClosureState',
   DEPLOYMENT: 'core:DeploymentState',
   PEDESTRIAN_POSITION: 'core:PedestrianPositionState',
+  OPEN_CLOSED: 'core:OpenClosedState',
+  OPEN_CLOSED_PEDESTRIAN: 'core:OpenClosedPedestrianState',
+  OPEN_CLOSED_UNKNOWN: 'core:OpenClosedUnknownState',
+  OPEN_CLOSED_PARTIAL: 'core:OpenClosedPartialState',
+  MOVING: 'core:MovingState',
   ON_OFF: 'core:OnOffState',
   LIGHT_INTENSITY: 'core:LightIntensityState',
   TEMPERATURE: 'core:TemperatureState',
@@ -156,6 +169,22 @@ const DEPLOYMENT_POSITION_SOURCES = [
 // "fully closed"), so they are dropped.
 const POSITION_MY = 108;
 const POSITION_UNKNOWN = 124;
+
+// The states that say whether a cover is open in a word, for those that report
+// no percentage (IO garage doors, gates). A word outside this table publishes
+// nothing: `unknown` is one of them.
+const OPEN_CLOSED_STATES = [
+  STATES.OPEN_CLOSED,
+  STATES.OPEN_CLOSED_PEDESTRIAN,
+  STATES.OPEN_CLOSED_UNKNOWN,
+  STATES.OPEN_CLOSED_PARTIAL,
+];
+const OPEN_CLOSED_WORDS = {
+  open: COVER_STATE.OPEN,
+  closed: COVER_STATE.CLOSE,
+  pedestrian: COVER_STATE.STOP,
+  partial: COVER_STATE.STOP,
+};
 
 // --- Batteries ---------------------------------------------------------------
 // Only a minority of battery-powered devices publish a gauge
@@ -1000,6 +1029,51 @@ function myPositionCommand(device, commands) {
 }
 
 /**
+ * The Overkiz state that tells whether a cover is open, or null when none does.
+ *
+ * RTS motors are one-way: whatever the cloud holds about them is not a report,
+ * and the last command remains the best guess.
+ */
+function coverFeedback(device, states, positionSource) {
+  if (device.controllableName?.startsWith('rts:')) {
+    return null;
+  }
+  // The pedestrian position of a gate says nothing about it being shut.
+  if (positionSource && positionSource.stateName !== STATES.PEDESTRIAN_POSITION) {
+    return positionSource;
+  }
+  // Only without a position: next to a preset (108, 124), Overkiz says `open`
+  // even for a shutter whose last target was fully closed.
+  const stateName = OPEN_CLOSED_STATES.find((name) => states.has(name));
+  return stateName ? { stateName, isWord: true } : null;
+}
+
+/**
+ * The Gladys state of a cover: open, closed, or stopped anywhere in between.
+ *
+ * Returns null when the cover does not say, and while it moves: it is then
+ * neither stopped nor where its last position says. The end of the move is a
+ * state change of its own. Setups carry a boolean there, events a string.
+ */
+function deriveCoverState(device, { stateName, invert, isWord }) {
+  if (String(device.get(STATES.MOVING)).toLowerCase() === 'true') {
+    return null;
+  }
+  const rawValue = device.get(stateName);
+  if (isWord) {
+    return lookup(OPEN_CLOSED_WORDS, overkizWord(rawValue)) ?? null;
+  }
+  const percent = stateToGladysValue({ key: 'position', invert }, rawValue);
+  if (percent === null) {
+    return null;
+  }
+  if (percent >= 100) {
+    return COVER_STATE.OPEN;
+  }
+  return percent <= 0 ? COVER_STATE.CLOSE : COVER_STATE.STOP;
+}
+
+/**
  * Build the Gladys features of an Overkiz device.
  *
  * Returns a list of `{ gladysFeature, stateName, key }` entries: `stateName`
@@ -1052,9 +1126,17 @@ export function mapDeviceFeatures(device, ids) {
       // lone button on their physical remote: open and close both cycle it.
       commands.has('cycle');
     if (canOpenClose) {
+      const feedback = coverFeedback(device, states, source);
       entries.push({
         key: 'state',
         stateName: null,
+        // Overkiz reports no open/close/stop state: it is read from the
+        // position, or the cover moved from a remote would keep showing the
+        // last command sent by Gladys.
+        ...(feedback && {
+          watchedStates: [feedback.stateName, STATES.MOVING],
+          derive: (cover) => deriveCoverState(cover, feedback),
+        }),
         gladysFeature: feature(ids, 'state', {
           category: DEVICE_FEATURE_CATEGORIES.SHUTTER,
           type: DEVICE_FEATURE_TYPES.SHUTTER.STATE,
@@ -1062,8 +1144,9 @@ export function mapDeviceFeatures(device, ids) {
           max: 1,
           read_only: false,
           keep_history: false,
-          // Write-only: Overkiz reports a position, never an open/close/stop
-          // state, so nothing will ever echo back here.
+          // Even on a cover that reports back: Gladys then saves the commands
+          // itself, as it does on the devices already created, which keep the
+          // value they were created with.
           has_feedback: false,
         }),
       });
