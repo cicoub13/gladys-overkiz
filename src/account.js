@@ -10,7 +10,13 @@
 // delay the others.
 // -----------------------------------------------------------------------------
 
-import { buildDiscoveredDevice, stateToGladysValue, buildCommand } from './mapping.js';
+import {
+  buildDiscoveredDevice,
+  stateToGladysValue,
+  buildCommand,
+  COVER_STATE,
+  STATES,
+} from './mapping.js';
 import { describeOverkizError } from './errors.js';
 
 // Reconnection backoff, only used for failures that can resolve on their own.
@@ -20,6 +26,12 @@ const RETRY_MAX_MS = 15 * 60_000;
 // report captured before the command landed must not undo it. Matches the
 // time `overkiz-client` gives an execution before calling it timed out.
 const PENDING_STATE_TTL_MS = 2 * 60_000;
+// Added to the polling period to tell a cover at rest from one on its way: no
+// new position in the meantime means that a whole poll had none to report.
+const SETTLE_MARGIN_MS = 10_000;
+
+/** The state of a cover that reports back, the only one read from its position. */
+const isCoverState = (entry) => entry.key === 'state' && Boolean(entry.derive);
 
 /**
  * Prefix every message of a logger, so lines coming from three sessions stay
@@ -83,6 +95,12 @@ export function createAccount({
   // to a whole-appliance device (Hitachi `globalControl`) changed, preferred
   // over the device states when the next command fills in the rest.
   const pendingStates = new Map();
+  // Cover state feature external_id -> { value, until }: what the cover said
+  // when a command was sent to it. Out of date until the cover reports again.
+  const statesBeforeCommand = new Map();
+  // Cover state feature external_id -> cancel function of the timer that
+  // publishes the state once the cover has settled.
+  const settleTimers = new Map();
 
   function mapAllDevices(devices) {
     mappedDevices = new Map();
@@ -188,6 +206,71 @@ export function createAccount({
     }
   }
 
+  /**
+   * A command Gladys already shows as done has failed: publish what the cover
+   * really is. No state event will, since nothing changed on the Overkiz side.
+   */
+  function publishActualState(entry, overkizDevice) {
+    const value = entry.derive(overkizDevice);
+    const featureId = entry.gladysFeature.external_id;
+    if (value !== null && publisher.lastValue(featureId) !== value) {
+      publisher
+        .publish([{ device_feature_external_id: featureId, state: value }])
+        .catch((err) => logger.error(`Failed to publish the state of ${featureId}`, err));
+    }
+  }
+
+  /** What the cover said before the command it is still running, if any. */
+  function stateBeforeCommand(featureId) {
+    const record = statesBeforeCommand.get(featureId);
+    return record && record.until > now() ? record : null;
+  }
+
+  /** Publish the state of a cover once it has stopped reporting new positions. */
+  function publishOnceSettled(deviceUrl, entry) {
+    const featureId = entry.gladysFeature.external_id;
+    settleTimers.get(featureId)?.();
+    const delayMs = config.polling_period * 1000 + SETTLE_MARGIN_MS;
+    const cancel = scheduleTimer(() => {
+      settleTimers.delete(featureId);
+      const device = overkiz.getDevice(deviceUrl);
+      if (stateBeforeCommand(featureId)) {
+        publishOnceSettled(deviceUrl, entry);
+      } else if (device) {
+        publishActualState(entry, device);
+      }
+    }, delayMs);
+    settleTimers.set(featureId, cancel);
+  }
+
+  /**
+   * Whether the value a cover has just reported may only be a step of its
+   * travel. `core:MovingState` tells, but many covers do not have it, and the
+   * others may report a position before it.
+   */
+  function isOnItsWay(entry, device, reportedStates, value) {
+    const featureId = entry.gladysFeature.external_id;
+    if (reportedStates.some((state) => state.name === STATES.MOVING)) {
+      statesBeforeCommand.delete(featureId);
+      return false;
+    }
+    if (value === null) {
+      return false;
+    }
+    const before = stateBeforeCommand(featureId);
+    const barelyLeft = value !== COVER_STATE.STOP && value === before?.value;
+    if (!barelyLeft) {
+      statesBeforeCommand.delete(featureId);
+    }
+    const saysWhenMoving = device.get(STATES.MOVING) !== null;
+    const mayBeMoving = before || settleTimers.has(featureId) || !saysWhenMoving;
+    if (barelyLeft || (value === COVER_STATE.STOP && mayBeMoving)) {
+      publishOnceSettled(device.deviceURL, entry);
+      return true;
+    }
+    return false;
+  }
+
   async function sendCommand(deviceUrl, device, feature, entry, value) {
     const overkizDevice = overkiz.getDevice(deviceUrl);
     const current = overkizDevice && withPendingStates(deviceUrl, overkizDevice);
@@ -199,8 +282,27 @@ export function createAccount({
     const previousStates = expectedStates.map(({ name }) => ({ name, value: current.get(name) }));
     const records = expectedStates.map(({ value: expected }) => ({ value: expected }));
     await overkiz.execute(deviceUrl, command, `Gladys - ${device.name ?? deviceUrl}`, {
-      onFailure: () => forgetFailedCommand(deviceUrl, overkizDevice, records, previousStates),
+      onFailure: (state, failureType) => {
+        forgetFailedCommand(deviceUrl, overkizDevice, records, previousStates);
+        // Not on a timeout, which says nothing about the cover, nor on a
+        // cancelled command: another one, from Gladys or a remote, took over
+        // and the cover is about to report where it ends up.
+        const takenOver =
+          failureType === 'CMDCANCELLED' || failureType?.endsWith('_MANUALLY_CONTROLLED');
+        const refused = state === 'FAILED' && !takenOver;
+        if (refused && entry.derive && !entry.gladysFeature.has_feedback) {
+          publishActualState(entry, overkizDevice);
+        }
+      },
     });
+
+    const coverState = mappedDevices.get(deviceUrl)?.entries.find(isCoverState);
+    if (coverState) {
+      statesBeforeCommand.set(coverState.gladysFeature.external_id, {
+        value: coverState.derive(overkizDevice),
+        until: now() + PENDING_STATE_TTL_MS,
+      });
+    }
 
     // A command that rewrites the whole appliance (Hitachi `globalControl`)
     // fills what it does not change from the device states. Record what it
@@ -257,6 +359,9 @@ export function createAccount({
         // `overkiz-client` writes the new values into the device before it
         // emits, so a derived entry reads fresh values back from it here.
         const value = entry.derive ? entry.derive(device) : stateToGladysValue(entry, state.value);
+        if (isCoverState(entry) && isOnItsWay(entry, device, states, value)) {
+          continue;
+        }
         if (value !== null && publisher.lastValue(entry.gladysFeature.external_id) !== value) {
           updates.push({
             device_feature_external_id: entry.gladysFeature.external_id,
@@ -396,9 +501,18 @@ export function createAccount({
         }
         for (const entry of mapped.entries) {
           const value = readEntryValue(entry, device);
-          if (value !== null && publisher.lastValue(entry.gladysFeature.external_id) !== value) {
+          const featureId = entry.gladysFeature.external_id;
+          // A cover on its way: what is known of it is out of date.
+          if (settleTimers.has(featureId)) {
+            continue;
+          }
+          if (stateBeforeCommand(featureId)) {
+            publishOnceSettled(deviceUrl, entry);
+            continue;
+          }
+          if (value !== null && publisher.lastValue(featureId) !== value) {
             states.push({
-              device_feature_external_id: entry.gladysFeature.external_id,
+              device_feature_external_id: featureId,
               state: value,
             });
           }
@@ -454,6 +568,13 @@ export function createAccount({
         }
       }
 
+      // Without feedback, Gladys saves the value of the command itself: sending
+      // it too would start the scenes triggered by this feature twice.
+      if (!entry.gladysFeature.has_feedback) {
+        publisher.remember(feature.external_id, Number(value));
+        return;
+      }
+
       // Optimistic echo: the event poller only confirms the move up to a polling
       // period later, and the UI would sit on the stale value until then. The
       // real state overwrites this one as soon as it arrives.
@@ -467,6 +588,10 @@ export function createAccount({
     stop() {
       cancelRetry?.();
       cancelRetry = null;
+      for (const cancel of settleTimers.values()) {
+        cancel();
+      }
+      settleTimers.clear();
       overkiz.stop();
     },
   };

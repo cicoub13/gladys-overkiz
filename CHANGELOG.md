@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The state of a cover follows the cover itself.** The open / stop / close
+  row only showed the last command sent by Gladys: a shutter opened from Gladys
+  then closed from a remote, a wall switch or the Somfy app stayed "Open" next
+  to a position of 0 %. It is now read from the position once the cover has
+  stopped: open at 100 %, closed at 0 % (give or take 2 %), stopped in between.
+  A cover that does not tell when it stops shows as stopped after a short
+  delay, slightly longer than the event polling period. Covers without a
+  position, such as many garage doors and gates, use the open/closed state they
+  report. There is nothing to update in Gladys. One-way motors (RTS, and io
+  ones that never say where they are) still show the last command. Scenes
+  triggered by this state now also start when the cover is moved outside
+  Gladys. As for the other sensors, every state is sent again when the
+  integration restarts, which may start these scenes too: tick "Execute only
+  when threshold is passed" in the trigger to avoid it.
+
 ### Security
 
 - The `ws` WebSocket library is updated to 8.23.4, which fixes two denial of

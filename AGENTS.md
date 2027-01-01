@@ -20,7 +20,8 @@ are in `CHANGELOG.md`.
 - States published before the user creates the device are silently dropped by Gladys, so
   `deviceCreated`/`deviceUpdated`/`deviceDeleted` call `forgetDeviceValues` → `publisher.forget`.
 - `setValue` does an optimistic echo publish after `overkiz.execute` (which resolves on execId,
-  not completion).
+  not completion), except for `has_feedback: false` features: Gladys saves those itself, so the
+  value is only recorded with `publisher.remember()`.
 
 ## Overkiz / `overkiz-client` quirks (all handled in code, keep them)
 
@@ -70,7 +71,14 @@ are in `CHANGELOG.md`.
   device actually has. Mapping entries: `{ key, stateName, invert, watchedStates?, derive? }`;
   `derive` computes a feature from several states (water-heater `mode`).
 - Covers: `ClosureState` inverted, `DeploymentState` (Awning, Pergola) as-is; 108/124 presets →
-  null. `state` feature is write-only (`has_feedback: false`); RTS garage doors use `cycle`.
+  null. RTS garage doors use `cycle`.
+- Cover `state` is derived from the position (2 % tolerance at both ends), else from
+  `core:OpenClosed*State`; RTS and covers that report nothing keep the last command. It stays
+  `has_feedback: false`: Gladys saves the commands itself, an echo would start scenes twice.
+  `account.js` publishes nothing of it during a travel: `core:MovingState` is missing on many
+  covers, so "stopped" waits for a position that no longer changes (`publishOnceSettled`), and
+  the state from before a command is held back (`statesBeforeCommand`). A command that fails
+  publishes the actual state, unless it was cancelled or the cover was taken over by hand.
 - Water heaters: `io` vs `modbuslink` dialect (`dhwDialect`) give `setDHWMode` values different
   meanings; `modbuslink` away mode needs start/end dates. `stateToGladysValue` returning null
   means "publish nothing" (unknown battery words, presets...).

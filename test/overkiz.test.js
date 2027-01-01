@@ -339,15 +339,18 @@ test('execute reports an execution that fails once accepted', async () => {
   const failures = [];
 
   await overkiz.execute('io://1/1', { name: 'on', parameters: [] }, 'label', {
-    onFailure: (state) => failures.push(state),
+    onFailure: (...args) => failures.push(args),
   });
   await overkiz.execute('io://1/1', { name: 'on', parameters: [] });
   executions[0].emit('update', 'IN_PROGRESS');
   executions[0].emit('update', 'COMPLETED');
   assert.deepEqual(failures, []);
-  executions[0].emit('update', 'FAILED');
-  executions[0].emit('update', 'TIMED_OUT');
-  assert.deepEqual(failures, ['FAILED', 'TIMED_OUT']);
+  executions[0].emit('update', 'FAILED', { failureType: 'CMDCANCELLED' });
+  executions[0].emit('update', 'TIMED_OUT', null);
+  assert.deepEqual(failures, [
+    ['FAILED', 'CMDCANCELLED'],
+    ['TIMED_OUT', undefined],
+  ]);
   // Without a listener, a failure goes nowhere.
   executions[1].emit('update', 'FAILED');
 });
