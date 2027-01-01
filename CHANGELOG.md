@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.8.3] - 2027-01-01
+
 ### Fixed
 
 - **The state of a cover follows the cover itself.** The open / stop / close
