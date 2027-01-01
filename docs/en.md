@@ -16,7 +16,7 @@ Control your Overkiz-based devices from Gladys Assistant: Somfy TaHoma, TaHoma S
 
 Device states are refreshed in near real time through the Overkiz event API, so a shutter moved from a physical remote is reflected in Gladys within seconds.
 
-The state of a cover follows its actual position: open at 100 %, closed at 0 %, stopped in between. It is updated once the cover has stopped moving. Garage doors and gates that report no position show open or closed. One-way motors (RTS, and io ones that never say where they are) report nothing back: Gladys shows the last command it sent, whatever was done from a remote.
+The state of a cover follows its actual position: open at 100 %, closed at 0 % (give or take 2 %), stopped in between. It is updated once the cover has stopped moving; covers that do not tell when they stop show as stopped after a short delay, slightly longer than the event polling period. Garage doors and gates that report no position show open or closed. One-way motors (RTS, and io ones that never say where they are) report nothing back: Gladys shows the last command it sent, whatever was done from a remote.
 
 ### Not supported yet
 

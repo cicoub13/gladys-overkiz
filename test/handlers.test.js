@@ -256,6 +256,14 @@ async function setupCover(overrides = {}) {
   };
 }
 
+/** Fire the pending timers, and let what they publish reach Gladys. */
+const runTimers = async (timer) => {
+  await timer.runAll();
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+};
+
 const coverValue = (key, state) => ({ device_feature_external_id: `${COVER_ID}:${key}`, state });
 
 test('a cover opened from Gladys then closed from a remote shows as closed', async () => {
@@ -274,16 +282,69 @@ test('a cover opened from Gladys then closed from a remote shows as closed', asy
 });
 
 test('a cover stopped half-way shows as stopped, once', async () => {
-  const { gladys, report } = await setupCover();
+  const { gladys, timer, report } = await setupCover();
 
   await report({ 'core:ClosureState': 60, 'core:OpenClosedState': 'open' });
   await report({ 'core:ClosureState': 50 });
+  // Nothing says that it has stopped until it reports no new position.
+  assert.deepEqual(gladys.fake.states, [coverValue('position', 40), coverValue('position', 50)]);
 
+  forgetReceived(gladys);
+  await runTimers(timer);
+  assert.deepEqual(gladys.fake.states, [coverValue('state', 0)]);
+});
+
+test('a cover that does not say it moves keeps the command on its way', async () => {
+  const { gladys, timer, command, report } = await setupCover();
+
+  await command(1);
+  for (const closure of [99, 60, 20, 1]) {
+    await report({ 'core:ClosureState': closure });
+  }
+  await runTimers(timer);
   assert.deepEqual(gladys.fake.states, [
+    coverValue('position', 1),
     coverValue('position', 40),
-    coverValue('state', 0),
-    coverValue('position', 50),
+    coverValue('position', 80),
+    coverValue('position', 99),
   ]);
+
+  // Stopped from a remote on its way down.
+  await command(-1);
+  forgetReceived(gladys);
+  await report({ 'core:ClosureState': 30 });
+  await runTimers(timer);
+  assert.deepEqual(gladys.fake.states, [coverValue('position', 70), coverValue('state', 0)]);
+});
+
+test('a scan does not bring the old state of a moving cover back', async () => {
+  // With and without `core:MovingState`, which a cover only reports once it moves.
+  for (const moving of [{}, { 'core:MovingState': false }]) {
+    const { gladys, handlers, timer, clock, command, report } = await setupCover({
+      states: { 'core:ClosureState': 100, ...moving },
+    });
+
+    await command(1);
+    await handlers.scan();
+    await report({ 'core:ClosureState': 60 });
+    await handlers.scan();
+    assert.deepEqual(gladys.fake.states, [coverValue('position', 40)]);
+
+    await report({ 'core:ClosureState': 0 });
+    await handlers.scan();
+    await runTimers(timer);
+    assert.deepEqual(gladys.fake.states, [coverValue('position', 40), coverValue('position', 100)]);
+
+    // A cover that never moved ends up showing what it really is.
+    await command(-1);
+    forgetReceived(gladys);
+    await handlers.scan();
+    await runTimers(timer);
+    assert.equal(stateBatches(gladys).length, 0, 'the command may still be running');
+    await clock.sleep(2 * 60_000);
+    await runTimers(timer);
+    assert.deepEqual(gladys.fake.states, [coverValue('state', 1)]);
+  }
 });
 
 test('a garage door without a position reports open and closed', async () => {
@@ -346,6 +407,19 @@ test('a cover command replaced by another one does not bring the old state back'
   await report({ 'core:ClosureState': 60, 'core:OpenClosedState': 'open' });
 
   assert.deepEqual(gladys.fake.states, [coverValue('position', 40)]);
+});
+
+test('a cover taken over by hand does not bring the old state back', async () => {
+  for (const failureType of ['WHILEEXEC_MANUALLY_CONTROLLED', 'NONEXEC_MANUALLY_CONTROLLED']) {
+    const { gladys, overkiz, timer, command, report } = await setupCover();
+
+    await command(1);
+    overkiz.calls.execute[0].onFailure('FAILED', failureType);
+    await report({ 'core:ClosureState': 60, 'core:OpenClosedState': 'open' });
+    await runTimers(timer);
+
+    assert.deepEqual(gladys.fake.states, [coverValue('position', 40), coverValue('state', 0)]);
+  }
 });
 
 test('a cover command without news from the cloud keeps the command', async () => {
