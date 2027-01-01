@@ -570,8 +570,11 @@ test('the state of a shutter is read from its closure', () => {
 
   assert.equal(read({ 'core:ClosureState': 100 }), COVER_STATE.CLOSE);
   assert.equal(read({ 'core:ClosureState': 0 }), COVER_STATE.OPEN);
-  assert.equal(read({ 'core:ClosureState': 1 }), COVER_STATE.STOP);
-  assert.equal(read({ 'core:ClosureState': 99 }), COVER_STATE.STOP);
+  // Some motors stop 1 or 2 % short of the end.
+  assert.equal(read({ 'core:ClosureState': 2 }), COVER_STATE.OPEN);
+  assert.equal(read({ 'core:ClosureState': 3 }), COVER_STATE.STOP);
+  assert.equal(read({ 'core:ClosureState': 97 }), COVER_STATE.STOP);
+  assert.equal(read({ 'core:ClosureState': 98 }), COVER_STATE.CLOSE);
   assert.equal(
     read({ 'core:ClosureState': 40, 'core:OpenClosedState': 'open' }),
     COVER_STATE.STOP,

@@ -169,6 +169,9 @@ const DEPLOYMENT_POSITION_SOURCES = [
 // "fully closed"), so they are dropped.
 const POSITION_MY = 108;
 const POSITION_UNKNOWN = 124;
+// A motor may report a position 1 or 2 % short of the end it stopped at.
+// `core:TargetClosureState` would tell, but many covers do not have it.
+const COVER_END_TOLERANCE = 2;
 
 // The states that say whether a cover is open in a word, for those that report
 // no percentage (IO garage doors, gates). A word outside this table publishes
@@ -1067,10 +1070,10 @@ function deriveCoverState(device, { stateName, invert, isWord }) {
   if (percent === null) {
     return null;
   }
-  if (percent >= 100) {
+  if (percent >= 100 - COVER_END_TOLERANCE) {
     return COVER_STATE.OPEN;
   }
-  return percent <= 0 ? COVER_STATE.CLOSE : COVER_STATE.STOP;
+  return percent <= COVER_END_TOLERANCE ? COVER_STATE.CLOSE : COVER_STATE.STOP;
 }
 
 /**
